@@ -48,6 +48,7 @@
   let searchIndex = [];
   let searchOpen = false;
   let lastSearchQuery = '';
+  let visibleNodes = new Set();
 
   // view transform
   let tx = 0, ty = 0, scale = 1;
@@ -128,6 +129,24 @@
       edgeIdsByNode.get(e.source).push(e.id);
       edgeIdsByNode.get(e.target).push(e.id);
     }
+  }
+
+  function getVisibleNodes() {
+    if (!map || !visibleNodes || visibleNodes.size === 0) return [];
+    return map.nodes.filter((n) => visibleNodes.has(n.id));
+  }
+
+  function getVisibleEdges() {
+    if (!map || !visibleNodes || visibleNodes.size === 0) return [];
+    return map.edges.filter((e) => visibleNodes.has(e.source) && visibleNodes.has(e.target));
+  }
+
+  function expandVisibleFrom(nodeId) {
+    if (!nodeId) return;
+    if (!visibleNodes || visibleNodes.size === 0) visibleNodes = new Set([nodeId]);
+    else visibleNodes.add(nodeId);
+    const next = adjacency.get(nodeId) || [];
+    for (const id of next) visibleNodes.add(id);
   }
 
   function normalizeLayoutForScale(targetScale, padding=60) {
@@ -262,9 +281,10 @@
     return dy >= 0 ? 'bottom' : 'top';
   }
 
-  function computeEdgeSideUsage() {
+  function computeEdgeSideUsage(edges) {
     edgeSideUsage = new Map();
-    for (const e of map.edges) {
+    const list = edges || [];
+    for (const e of list) {
       const sNode = nodeById.get(e.source);
       const tNode = nodeById.get(e.target);
       if (!sNode || !tNode) continue;
@@ -330,7 +350,9 @@
     edgePathById = new Map();
     edgeHitById = new Map();
     nodeElById = new Map();
-    computeEdgeSideUsage();
+    const visibleNodeList = getVisibleNodes();
+    const visibleEdgeList = getVisibleEdges();
+    computeEdgeSideUsage(visibleEdgeList);
 
     if (focusedNodeId && !nodeById.get(focusedNodeId)) {
       focusedNodeId = null;
@@ -339,7 +361,7 @@
     recomputeStatus();
     // Resize edge SVG so paths are always visible (simple oversized canvas)
     let maxX = 0, maxY = 0;
-    for (const n of map.nodes) {
+    for (const n of visibleNodeList) {
       maxX = Math.max(maxX, n.x + NODE_WIDTH);
       maxY = Math.max(maxY, n.y + NODE_HEIGHT);
     }
@@ -350,7 +372,7 @@
 
     // edges
     elEdges.innerHTML = '';
-    for (const e of map.edges) {
+    for (const e of visibleEdgeList) {
       const d = edgePathForEdge(e);
       if (!d) continue;
 
@@ -376,7 +398,7 @@
 
     // nodes
     elNodes.innerHTML = '';
-    for (const n of map.nodes) {
+    for (const n of visibleNodeList) {
       const div = document.createElement('div');
       div.className = nodeClass(n);
       div.style.transform = `translate3d(${n.x}px, ${n.y}px, 0)`;
@@ -405,7 +427,7 @@
       div.addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (Date.now() < suppressClickUntil) return;
-        selectNode(n.id);
+        activateNode(n.id, { fitView: true });
       });
 
       elNodes.appendChild(div);
@@ -586,6 +608,7 @@
 
     if (!tokens.length) {
       elSearchCount.textContent = '';
+      elSearchCount.style.display = 'none';
       elSearchResults.innerHTML = `
         <div class="searchEmpty">Start typing to search the ${MODES[modeKey].name} map.</div>
       `;
@@ -605,6 +628,7 @@
       ? `${MAX_SEARCH_RESULTS}+ results`
       : `${total} ${total === 1 ? 'result' : 'results'}`;
     elSearchCount.textContent = total ? countLabel : 'No results';
+    elSearchCount.style.display = 'inline-flex';
 
     if (!shown.length) {
       elSearchResults.innerHTML = `
@@ -719,7 +743,6 @@
     setFocusNode(id);
     const n = nodeById.get(id);
     if (!n) return;
-
     openNodePanel(n);
   }
 
@@ -734,6 +757,23 @@
   function focusAndSelectNode(id, targetScale) {
     selectNode(id);
     focusNodeInView(id, targetScale);
+  }
+
+  function activateNode(id, { resetVisibility = false, focusScale = null, fitView = true } = {}) {
+    if (!id) return;
+    if (resetVisibility) visibleNodes = new Set();
+    expandVisibleFrom(id);
+    selectedItem = { type: 'node', id };
+    focusedNodeId = id;
+    render();
+    const n = nodeById.get(id);
+    if (n) openNodePanel(n);
+    if (fitView) {
+      const nextIds = adjacency.get(id) || [];
+      const nodesToFit = [nodeById.get(id), ...nextIds.map((nid) => nodeById.get(nid))].filter(Boolean);
+      fitNodesToView(nodesToFit, 16, id);
+    }
+    if (focusScale) focusNodeInView(id, focusScale);
   }
 
   function openNodePanel(n) {
@@ -865,7 +905,7 @@
     if (!card) return;
     const id = card.dataset.nodeId;
     if (!id) return;
-    focusAndSelectNode(id, FOCUS_SCALE);
+    activateNode(id, { fitView: true });
   });
 
   // ---------- Mode switching ----------
@@ -893,6 +933,7 @@
     map = MODES[modeKey].data;
     normalizeLayoutForScale(FULL_VIEW_SCALE, 40);
     computeAdjacency();
+    visibleNodes = new Set();
     loadReached();
     buildSearchIndex();
     updateSearchSubtitle();
@@ -901,7 +942,11 @@
 
     render();
     fitToView();
-    if (searchOpen) renderSearchResults(elSearchInput.value);
+    if (searchOpen) {
+      elSearchInput.value = '';
+      renderSearchResults('');
+    }
+    openSearchModal();
   }
 
   elModeGeneral.addEventListener('click', () => setMode('GENERAL'));
@@ -910,46 +955,68 @@
   // ---------- Zoom / pan ----------
   function getFitPadding() {
     const cw = elCanvas.clientWidth;
-    if (cw <= 520) return 20;
-    if (cw <= 768) return 36;
-    return 60;
+    if (cw <= 520) return 12;
+    if (cw <= 768) return 18;
+    return 24;
   }
 
-  function fitToView(padding) {
-    const pad = padding ?? getFitPadding();
-    if (!map || map.nodes.length === 0) return;
-
-    const cw = elCanvas.clientWidth;
-    const ch = elCanvas.clientHeight;
-
+  function computeBounds(nodes) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of map.nodes) {
+    for (const n of nodes) {
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + NODE_WIDTH);
       maxY = Math.max(maxY, n.y + NODE_HEIGHT);
     }
+    return { minX, minY, maxX, maxY };
+  }
 
+  function fitNodesToView(nodes, padding, centerNodeId) {
+    if (!nodes || nodes.length === 0) return;
+    const pad = padding ?? getFitPadding();
+    const cw = elCanvas.clientWidth;
+    const ch = elCanvas.clientHeight;
+
+    const { minX, minY, maxX, maxY } = computeBounds(nodes);
     const contentW = (maxX - minX);
     const contentH = (maxY - minY);
 
-    const sx = (cw - pad*2) / contentW;
-    const sy = (ch - pad*2) / contentH;
-    const s = clamp(Math.min(sx, sy), MIN_SCALE, 2.5);
+    const sx = (cw - pad * 2) / contentW;
+    const sy = (ch - pad * 2) / contentH;
+    const min = nodes.length <= 8 ? 0.5 : 0.25;
+    const max = nodes.length <= 1 ? 1.0 : 2.5;
+    const s = clamp(Math.min(sx, sy), min, max);
 
-    const x = -minX * s + (cw - contentW * s) / 2;
-    const y = -minY * s + (ch - contentH * s) / 2;
+    let x = -minX * s + (cw - contentW * s) / 2;
+    let y = -minY * s + (ch - contentH * s) / 2;
+
+    if (centerNodeId) {
+      const n = nodeById.get(centerNodeId);
+      if (n) {
+        const cx = n.x + NODE_WIDTH / 2;
+        const cy = n.y + NODE_HEIGHT / 2;
+        x = (cw / 2) - (cx * s);
+        y = (ch / 2) - (cy * s);
+      }
+    }
 
     setTransform(x, y, s);
   }
 
+  function fitToView(padding) {
+    const nodes = getVisibleNodes();
+    if (!map || nodes.length === 0) return;
+    fitNodesToView(nodes, padding, selectedItem?.type === 'node' ? selectedItem.id : null);
+  }
+
   function centerAtScale(scaleValue, padding=60) {
-    if (!map || map.nodes.length === 0) return;
+    const nodes = getVisibleNodes();
+    if (!map || nodes.length === 0) return;
     const cw = elCanvas.clientWidth;
     const ch = elCanvas.clientHeight;
 
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of map.nodes) {
+    for (const n of nodes) {
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + NODE_WIDTH);
@@ -1188,7 +1255,7 @@
     const id = result.dataset.nodeId;
     if (!id) return;
     closeSearchModal();
-    focusAndSelectNode(id, FOCUS_SCALE);
+    activateNode(id, { resetVisibility: true, fitView: true });
   });
 
   // ---------- Theme button ----------
@@ -1202,6 +1269,7 @@
     loadTheme();
     setTransform(40, 40, 0.3);
     setMode('GENERAL');
+    openSearchModal();
   }
 
   init();

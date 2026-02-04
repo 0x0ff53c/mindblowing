@@ -1,8 +1,8 @@
 (() => {
   const NODE_WIDTH = 250;
   const NODE_HEIGHT = 100;
-  const HORIZONTAL_GAP = 2000;
-  const VERTICAL_GAP = 40;
+  const HORIZONTAL_GAP = 160;
+  const VERTICAL_GAP = 24;
 
   function layoutTree(root, startX=0, startY=0) {
     const nodes = [];
