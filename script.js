@@ -58,6 +58,7 @@
   let nodeById = new Map();
   let edgeById = new Map();
   let adjacency = new Map();
+  let reverseAdjacency = new Map();
   let edgeIdsByNode = new Map();
   let edgePathById = new Map();
   let edgeHitById = new Map();
@@ -118,12 +119,15 @@
 
   function computeAdjacency() {
     adjacency = new Map();
+    reverseAdjacency = new Map();
     edgeById = new Map();
     edgeIdsByNode = new Map();
     for (const e of map.edges) {
       edgeById.set(e.id, e);
       if (!adjacency.has(e.source)) adjacency.set(e.source, []);
       adjacency.get(e.source).push(e.target);
+      if (!reverseAdjacency.has(e.target)) reverseAdjacency.set(e.target, []);
+      reverseAdjacency.get(e.target).push(e.source);
       if (!edgeIdsByNode.has(e.source)) edgeIdsByNode.set(e.source, []);
       if (!edgeIdsByNode.has(e.target)) edgeIdsByNode.set(e.target, []);
       edgeIdsByNode.get(e.source).push(e.id);
@@ -141,12 +145,16 @@
     return map.edges.filter((e) => visibleNodes.has(e.source) && visibleNodes.has(e.target));
   }
 
-  function expandVisibleFrom(nodeId) {
+  function expandVisibleFrom(nodeId, { includePrevious = false, replaceVisible = false } = {}) {
     if (!nodeId) return;
-    if (!visibleNodes || visibleNodes.size === 0) visibleNodes = new Set([nodeId]);
+    if (replaceVisible || !visibleNodes || visibleNodes.size === 0) visibleNodes = new Set([nodeId]);
     else visibleNodes.add(nodeId);
     const next = adjacency.get(nodeId) || [];
     for (const id of next) visibleNodes.add(id);
+    if (includePrevious) {
+      const prev = reverseAdjacency.get(nodeId) || [];
+      for (const id of prev) visibleNodes.add(id);
+    }
   }
 
   function normalizeLayoutForScale(targetScale, padding=60) {
@@ -759,10 +767,9 @@
     focusNodeInView(id, targetScale);
   }
 
-  function activateNode(id, { resetVisibility = false, focusScale = null, fitView = true } = {}) {
+  function activateNode(id, { focusScale = null, fitView = true, includePrevious = true, replaceVisible = true } = {}) {
     if (!id) return;
-    if (resetVisibility) visibleNodes = new Set();
-    expandVisibleFrom(id);
+    expandVisibleFrom(id, { includePrevious, replaceVisible });
     selectedItem = { type: 'node', id };
     focusedNodeId = id;
     render();
@@ -770,7 +777,9 @@
     if (n) openNodePanel(n);
     if (fitView) {
       const nextIds = adjacency.get(id) || [];
-      const nodesToFit = [nodeById.get(id), ...nextIds.map((nid) => nodeById.get(nid))].filter(Boolean);
+      const prevIds = includePrevious ? (reverseAdjacency.get(id) || []) : [];
+      const idsToFit = Array.from(new Set([id, ...nextIds, ...prevIds]));
+      const nodesToFit = idsToFit.map((nid) => nodeById.get(nid)).filter(Boolean);
       fitNodesToView(nodesToFit, 16, id);
     }
     if (focusScale) focusNodeInView(id, focusScale);
@@ -790,6 +799,8 @@
     const resources = (n.data.resources || []);
     const commands = (n.data.commands || []);
     const descriptionMd = n.data.descriptionMd || n.data.description || '';
+    const prevIds = Array.from(new Set(reverseAdjacency.get(n.id) || []));
+    const prevNodes = prevIds.map((id) => nodeById.get(id)).filter(Boolean);
     const nextIds = Array.from(new Set(adjacency.get(n.id) || []));
     const nextNodes = nextIds.map((id) => nodeById.get(id)).filter(Boolean);
 
@@ -839,6 +850,24 @@
       </div>
     ` : '';
 
+    const previousHtml = prevNodes.length ? `
+      <div class="panelSection">
+        <div class="sectionTitle">Previous Nodes</div>
+        <div class="nextNodesList">
+          ${prevNodes.map((node) => `
+            <button class="nextNodeCard" type="button" data-node-id="${node.id}">
+              <div class="nextNodeIcon" aria-hidden="true">${escapeHtml(node.data.emoji || '•')}</div>
+              <div class="nextNodeText">
+                <div class="nextNodeLabel">${escapeHtml(node.data.label)}</div>
+                <div class="nextNodeDesc">${escapeHtml(node.data.description || '')}</div>
+              </div>
+              <div class="nextNodeType">${escapeHtml((node.data.type || 'node').toUpperCase())}</div>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    ` : '';
+
     elPanelBody.innerHTML = `
       <div class="panelSection">
         <div class="sectionTitle">Description</div>
@@ -846,6 +875,7 @@
       </div>
       ${resHtml}
       ${cmdHtml}
+      ${previousHtml}
       ${nextHtml}
     `;
     elPanelBody.scrollTop = 0;
@@ -1255,7 +1285,7 @@
     const id = result.dataset.nodeId;
     if (!id) return;
     closeSearchModal();
-    activateNode(id, { resetVisibility: true, fitView: true });
+    activateNode(id, { fitView: true });
   });
 
   // ---------- Theme button ----------
